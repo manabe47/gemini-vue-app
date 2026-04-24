@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>擬似 Gemini (Gemma) Web</title>
+    <style>
+      body{font-family:system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;margin:0;padding:0}
+      .app{max-width:800px;margin:32px auto;padding:16px}
+      .messages{border:1px solid #ddd;padding:12px;height:320px;overflow:auto;background:#fafafa}
+      .msg{margin:8px 0}
+      .user{color:#0b5fff}
+      .assistant{color:#0b8a3e}
+      .controls{display:flex;gap:8px;margin-top:12px}
+      textarea{flex:1;padding:8px}
+    </style>
+  </head>
+  <body>
+    <div id="app" class="app">
+      <h2>擬似 Gemini チャット</h2>
+      <div class="messages" id="msgbox">
+        <!-- messages rendered here -->
+      </div>
+      <div class="controls">
+          <textarea id="input" rows="3" placeholder="メッセージを入力"></textarea>
+          <button id="send">送信</button>
+        </div>
+
+        <h3>画像を送る</h3>
+        <div class="controls">
+          <input type="file" id="fileinput" accept="image/*">
+          <button id="upload">アップロード</button>
+        </div>
+        <div id="preview" style="margin-top:8px"></div>
+        <div id="image-tools" style="margin-top:8px"></div>
+      </div>
+    </div>
+
+    <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+    <script>
+      const { createApp, ref, onMounted } = Vue;
+
+      createApp({
+        setup(){
+          const messages = ref([]);
+          const input = ref('');
+          const sending = ref(false);
+
+          function append(from, text){
+            messages.value.push({from, text});
+            const box = document.getElementById('msgbox');
+            const el = document.createElement('div');
+            el.className = 'msg ' + (from==='user'? 'user':'assistant');
+            el.textContent = (from=== 'user' ? 'User: ' : 'Assistant: ') + text;
+            box.appendChild(el);
+            box.scrollTop = box.scrollHeight;
+          }
+
+          async function send(){
+            const text = document.getElementById('input').value.trim();
+            if(!text || sending.value) return;
+            append('user', text);
+            sending.value = true;
+            document.getElementById('input').value = '';
+            try{
+              const res = await fetch('/api/chat', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ message: text }),
+              });
+              const data = await res.json();
+              let assistantText = '';
+              if(data.choices && data.choices[0] && data.choices[0].message){
+                assistantText = data.choices[0].message.content;
+              } else if(data.error){
+                assistantText = JSON.stringify(data.error);
+              } else {
+                assistantText = JSON.stringify(data);
+              }
+              append('assistant', assistantText);
+            }catch(e){
+              append('assistant', 'エラー: ' + e.toString());
+            }finally{
+              sending.value = false;
+            }
+          }
+
+          function showPreview(file){
+            const preview = document.getElementById('preview');
+            preview.innerHTML = '';
+            const img = document.createElement('img');
+            img.style.maxWidth = '240px';
+            img.style.maxHeight = '180px';
+            img.src = URL.createObjectURL(file);
+            preview.appendChild(img);
+          }
+
+          async function uploadImage(){
+            const f = document.getElementById('fileinput').files[0];
+            if(!f) return alert('ファイルを選択してください');
+            append('user', '[画像をアップロードしました]');
+            const fd = new FormData();
+            fd.append('image', f);
+            try{
+              const res = await fetch('/api/upload', { method:'POST', body: fd });
+              const data = await res.json();
+              if(data.error) { append('assistant', 'アップロードエラー: ' + JSON.stringify(data.error)); return; }
+              append('assistant', '画像アップロード完了: ' + data.url);
+              // show tools
+              const tools = document.getElementById('image-tools');
+              tools.innerHTML = '';
+              const ocrDiv = document.createElement('div');
+              ocrDiv.textContent = 'OCR結果: ' + (data.ocr && data.ocr.trim() ? data.ocr : '(なし)');
+              tools.appendChild(ocrDiv);
+              const captionBtn = document.createElement('button');
+              captionBtn.textContent = '画像について尋ねる';
+              captionBtn.addEventListener('click', async ()=>{
+                append('user', '[画像について質問]');
+                const r = await fetch('/api/caption', {
+                  method: 'POST',
+                  headers: {'Content-Type':'application/json'},
+                  body: JSON.stringify({ imageUrl: data.url, ocrText: data.ocr || '' }),
+                });
+                const d = await r.json();
+                let assistantText = '';
+                if(d.choices && d.choices[0] && d.choices[0].message){ assistantText = d.choices[0].message.content; }
+                else if(d.error) assistantText = JSON.stringify(d.error);
+                else assistantText = JSON.stringify(d);
+                append('assistant', assistantText);
+              });
+              tools.appendChild(captionBtn);
+            }catch(e){ append('assistant', 'アップロード失敗: ' + e.toString()); }
+          }
+
+          onMounted(()=>{
+            document.getElementById('send').addEventListener('click', send);
+            document.getElementById('input').addEventListener('keydown', (e)=>{ if(e.key === 'Enter' && !e.shiftKey){ e.preventDefault(); send(); } });
+            document.getElementById('fileinput').addEventListener('change', (e)=>{ showPreview(e.target.files[0]); });
+            document.getElementById('upload').addEventListener('click', uploadImage);
+          });
+
+          return { messages, input, send };
+        }
+      }).mount('#app');
+    </script>
+  </body>
+</html>
